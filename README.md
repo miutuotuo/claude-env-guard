@@ -1,4 +1,4 @@
-# Claude 环境守卫
+# Claude Env Guard
 
 启动 Claude 前检查手机环境的小工具：系统时区（目标 America/Los_Angeles）、出口 IP 位置、VPN 状态、系统语言。有问题弹窗警告，检查通过后一键启动 Claude App。
 

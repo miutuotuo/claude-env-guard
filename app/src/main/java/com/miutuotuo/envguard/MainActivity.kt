@@ -3,6 +3,7 @@ package com.miutuotuo.envguard
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -14,7 +15,11 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import org.json.JSONObject
+import rikka.shizuku.Shizuku
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -25,8 +30,9 @@ class MainActivity : Activity() {
 
     private lateinit var statusView: TextView
     private var lastCheckPassed = false
-
     private val expectedZone = "America/Los_Angeles"
+    private val homeZone = "Asia/Shanghai"
+    private val shizukuRequestCode = 1001
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,12 +42,12 @@ class MainActivity : Activity() {
             setPadding(48, 64, 48, 48)
         }
         val title = TextView(this).apply {
-            text = "🦙 Claude 环境守卫"
+            text = "Claude Env Guard"
             textSize = 26f
             setTextColor(Color.rgb(30, 30, 30))
         }
         val subtitle = TextView(this).apply {
-            text = "启动 Claude 前先查：时区、出口 IP、VPN、系统语言。\n目标环境：America/Los_Angeles + 美国加州出口"
+            text = "启动 Claude / Claude Duet 前先查：时区、出口 IP、VPN、系统语言。\n目标环境：America/Los_Angeles + 美国出口。版本 2.0"
             textSize = 15f
             setPadding(0, 16, 0, 32)
             setTextColor(Color.DKGRAY)
@@ -53,36 +59,29 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(245, 245, 245))
             setTextColor(Color.rgb(30, 30, 30))
         }
-        val checkBtn = makeButton("🔍 检查环境") { runChecks() }
-        val tzBtn = makeButton("🕐 打开系统时区设置") {
-            try {
-                startActivity(Intent(Settings.ACTION_DATE_SETTINGS))
-            } catch (e: Exception) {
-                startActivity(Intent(Settings.ACTION_SETTINGS))
-            }
-        }
-        val launchBtn = makeButton("🚀 启动 Claude") { launchClaude(force = false) }
-        val launchAnywayBtn = makeButton("⚠️ 不检查直接启动 Claude") { launchClaude(force = true) }
-        val webBtn = makeButton("🌐 打开 claude.ai") {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai")))
-        }
 
         root.addView(title)
         root.addView(subtitle)
         root.addView(statusView)
-        root.addView(checkBtn)
-        root.addView(tzBtn)
-        root.addView(launchBtn)
-        root.addView(launchAnywayBtn)
-        root.addView(webBtn)
+        root.addView(makeButton("检查环境") { runChecks() })
+        root.addView(makeButton("一键切到洛杉矶时区（Shizuku）") { switchZone(expectedZone, autoOff = true) })
+        root.addView(makeButton("切回上海时区并恢复自动") { switchZone(homeZone, autoOff = false) })
+        root.addView(makeButton("打开系统时区设置（手动）") { openDateSettings() })
+        root.addView(makeButton("启动 Claude") { launchApp("com.anthropic.claude", "Claude", force = false) })
+        root.addView(makeButton("启动 Claude Duet") { launchApp("com.anthropic.aibo", "Claude Duet", force = false) })
+        root.addView(makeButton("不检查直接启动 Claude") { launchApp("com.anthropic.claude", "Claude", force = true) })
+        root.addView(makeButton("检查更新") { checkUpdate(manual = true) })
+        root.addView(makeButton("打开 claude.ai") {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai")))
+        })
 
         setContentView(ScrollView(this).apply { addView(root) })
         runChecks()
+        checkUpdate(manual = false)
     }
 
     override fun onResume() {
         super.onResume()
-        // 从系统设置切回来后自动复查时区等本地项
         if (::statusView.isInitialized) runChecks(showDialog = false)
     }
 
@@ -102,6 +101,50 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun openDateSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_DATE_SETTINGS))
+        } catch (e: Exception) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    // ---------- Shizuku 改时区 ----------
+    private fun switchZone(zone: String, autoOff: Boolean) {
+        if (!Shizuku.pingBinder()) {
+            AlertDialog.Builder(this)
+                .setTitle("Shizuku 未运行")
+                .setMessage("一键改时区需要 Shizuku（免 root 的 ADB 级权限）。请先安装并启动 Shizuku（无线调试配对一次即可），再回来点这个按钮。\n\n没装 Shizuku 也可以点「打开系统时区设置」手动改。")
+                .setPositiveButton("手动改") { _, _ -> openDateSettings() }
+                .setNegativeButton("知道了", null)
+                .show()
+            return
+        }
+        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            Shizuku.requestPermission(shizukuRequestCode)
+            Toast.makeText(this, "请在 Shizuku 弹窗里授权，然后再点一次", Toast.LENGTH_LONG).show()
+            return
+        }
+        thread {
+            val auto = if (autoOff) "0" else "1"
+            val cmd = "settings put global auto_time_zone $auto; service call alarm 3 s16 $zone; getprop persist.sys.timezone"
+            var result = ""
+            try {
+                @Suppress("DEPRECATION")
+                val proc = Shizuku.newProcess(arrayOf("sh", "-c", cmd), null, null)
+                result = proc.inputStream.bufferedReader().readText().trim()
+                proc.waitFor()
+            } catch (e: Exception) {
+                result = "失败：${e.message}"
+            }
+            runOnUiThread {
+                Toast.makeText(this, "时区切换结果：$result", Toast.LENGTH_LONG).show()
+                runChecks(showDialog = false)
+            }
+        }
+    }
+
+    // ---------- 环境检查 ----------
     private fun isVpnActive(): Boolean {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return false
         val network = cm.activeNetwork ?: return false
@@ -114,10 +157,9 @@ class MainActivity : Activity() {
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.connectTimeout = 8000
             conn.readTimeout = 8000
-            conn.setRequestProperty("User-Agent", "ClaudeEnvGuard/1.0")
+            conn.setRequestProperty("User-Agent", "ClaudeEnvGuard/2.0")
             if (conn.responseCode != 200) return null
-            val body = conn.inputStream.bufferedReader().readText()
-            JSONObject(body)
+            JSONObject(conn.inputStream.bufferedReader().readText())
         } catch (e: Exception) {
             null
         }
@@ -129,34 +171,24 @@ class MainActivity : Activity() {
             val problems = mutableListOf<String>()
             val lines = mutableListOf<String>()
 
-            // 1. 时区
             val zone = TimeZone.getDefault().id
             if (zone == expectedZone) {
                 lines.add("✅ 时区：$zone")
             } else {
                 lines.add("❌ 时区：$zone（应为 $expectedZone）")
-                problems.add("系统时区是 $zone，不是洛杉矶时区。点「打开系统时区设置」，关掉自动时区后手动选 Los Angeles。")
+                problems.add("系统时区是 $zone，不是洛杉矶时区。可用 Shizuku 一键切换，或手动改。")
             }
 
-            // 2. 系统语言
-            val locale = Locale.getDefault()
-            val lang = locale.toLanguageTag()
-            if (lang.startsWith("en")) {
-                lines.add("✅ 系统语言：$lang")
-            } else {
-                lines.add("⚠️ 系统语言：$lang（英文更稳妥，非硬性）")
-            }
+            val lang = Locale.getDefault().toLanguageTag()
+            if (lang.startsWith("en")) lines.add("✅ 系统语言：$lang")
+            else lines.add("⚠️ 系统语言：$lang（英文更稳妥，非硬性）")
 
-            // 3. VPN
-            val vpn = isVpnActive()
-            if (vpn) {
-                lines.add("✅ VPN：已连接")
-            } else {
-                lines.add("⚠️ VPN：未检测到（若用代理 App 的 TUN 模式可能测不出，以出口 IP 为准）")
-            }
+            if (isVpnActive()) lines.add("✅ VPN：已连接")
+            else lines.add("⚠️ VPN：未检测到（代理 TUN 可能测不出，以出口 IP 为准）")
 
-            // 4. 出口 IP
-            var ipInfo: JSONObject? = fetchJson("https://ipapi.co/json/")
+            lines.add(if (Shizuku.pingBinder()) "✅ Shizuku：运行中，可一键改时区" else "⚠️ Shizuku：未运行，一键改时区不可用")
+
+            var ipInfo = fetchJson("https://ipapi.co/json/")
             var ip = ipInfo?.optString("ip", "") ?: ""
             var country = ipInfo?.optString("country_code", "") ?: ""
             var region = ipInfo?.optString("region", "") ?: ""
@@ -179,31 +211,23 @@ class MainActivity : Activity() {
                 lines.add("🌐 出口 IP：$ip")
                 lines.add("📍 位置：$city, $region, $country（$ipZone）")
                 if (country != "US") {
-                    problems.add("出口 IP 不在美国（当前 $country），不要启动 Claude，先切节点。")
-                } else if (ipZone.isNotEmpty() && ipZone != expectedZone) {
-                    lines.add("⚠️ 出口时区与洛杉矶不一致，以上位置为准自行判断")
+                    problems.add("出口 IP 不在美国（当前 $country），不要启动，先切节点。")
                 }
             }
 
             val passed = problems.isEmpty()
             runOnUiThread {
                 lastCheckPassed = passed
-                val header = if (passed) "✅ 环境正常，可以启动 Claude\n\n" else "🚨 环境有问题，先别启动\n\n"
+                val header = if (passed) "✅ 环境正常，可以启动\n\n" else "🚨 环境有问题，先别启动\n\n"
                 statusView.text = header + lines.joinToString("\n")
                 statusView.setBackgroundColor(
                     if (passed) Color.rgb(232, 245, 233) else Color.rgb(255, 235, 238)
                 )
                 if (!passed && showDialog) {
                     AlertDialog.Builder(this)
-                        .setTitle("⚠️ 环境警告")
+                        .setTitle("环境警告")
                         .setMessage(problems.joinToString("\n\n"))
-                        .setPositiveButton("去改时区") { _, _ ->
-                            try {
-                                startActivity(Intent(Settings.ACTION_DATE_SETTINGS))
-                            } catch (e: Exception) {
-                                startActivity(Intent(Settings.ACTION_SETTINGS))
-                            }
-                        }
+                        .setPositiveButton("切洛杉矶时区") { _, _ -> switchZone(expectedZone, autoOff = true) }
                         .setNegativeButton("知道了", null)
                         .show()
                 }
@@ -211,32 +235,95 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun launchClaude(force: Boolean) {
+    // ---------- 启动应用 ----------
+    private fun launchApp(pkg: String, name: String, force: Boolean) {
         if (!force && !lastCheckPassed) {
             AlertDialog.Builder(this)
-                .setTitle("⚠️ 环境未通过")
-                .setMessage("刚才的检查没通过，确定要启动 Claude 吗？建议先修好时区和出口 IP。")
-                .setPositiveButton("仍然启动") { _, _ -> doLaunch() }
+                .setTitle("环境未通过")
+                .setMessage("刚才的检查没通过，确定要启动 $name 吗？建议先修好时区和出口 IP。")
+                .setPositiveButton("仍然启动") { _, _ -> doLaunch(pkg, name) }
                 .setNegativeButton("先不启动", null)
                 .show()
             return
         }
-        doLaunch()
+        doLaunch(pkg, name)
     }
 
-    private fun doLaunch() {
-        val intent = packageManager.getLaunchIntentForPackage("com.anthropic.claude")
+    private fun doLaunch(pkg: String, name: String) {
+        val intent = packageManager.getLaunchIntentForPackage(pkg)
         if (intent != null) {
             startActivity(intent)
         } else {
             AlertDialog.Builder(this)
-                .setTitle("没找到 Claude App")
-                .setMessage("手机上没检测到 Claude 应用（com.anthropic.claude）。可以改用浏览器打开 claude.ai。")
-                .setPositiveButton("打开 claude.ai") { _, _ ->
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai")))
-                }
-                .setNegativeButton("取消", null)
+                .setTitle("没找到 $name")
+                .setMessage("手机上没检测到 $name（$pkg），请先从 Google Play 安装。")
+                .setPositiveButton("知道了", null)
                 .show()
+        }
+    }
+
+    // ---------- 自动更新 ----------
+    private fun checkUpdate(manual: Boolean) {
+        thread {
+            val json = fetchJson("https://api.github.com/repos/miutuotuo/claude-env-guard/releases/latest")
+            if (json == null) {
+                if (manual) runOnUiThread {
+                    Toast.makeText(this, "查更新失败，稍后再试", Toast.LENGTH_SHORT).show()
+                }
+                return@thread
+            }
+            val tag = json.optString("tag_name", "").removePrefix("v")
+            val current = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+            var apkUrl = ""
+            val assets = json.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    if (a.optString("name", "").endsWith(".apk")) {
+                        apkUrl = a.optString("browser_download_url", "")
+                    }
+                }
+            }
+            runOnUiThread {
+                if (tag.isNotEmpty() && tag != current && apkUrl.isNotEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("有新版本 v$tag")
+                        .setMessage("当前版本 $current，是否下载并安装 v$tag？")
+                        .setPositiveButton("更新") { _, _ -> downloadAndInstall(apkUrl) }
+                        .setNegativeButton("稍后", null)
+                        .show()
+                } else if (manual) {
+                    Toast.makeText(this, "已是最新版本 $current", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun downloadAndInstall(url: String) {
+        Toast.makeText(this, "正在下载更新…", Toast.LENGTH_SHORT).show()
+        thread {
+            try {
+                val dir = File(cacheDir, "updates").apply { mkdirs() }
+                val file = File(dir, "claude-env-guard.apk")
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 15000
+                conn.readTimeout = 60000
+                conn.inputStream.use { input ->
+                    file.outputStream().use { output -> input.copyTo(output) }
+                }
+                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runOnUiThread { startActivity(intent) }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "下载失败：${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 }
