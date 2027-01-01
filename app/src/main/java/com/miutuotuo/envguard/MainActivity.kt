@@ -47,7 +47,7 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(30, 30, 30))
         }
         val subtitle = TextView(this).apply {
-            text = "启动 Claude / Claude Duet 前先查：时区、出口 IP、VPN、系统语言。\n目标环境：America/Los_Angeles + 美国出口。版本 2.0"
+            text = "启动 Claude / Claude Duet 前先查：时区、出口 IP、VPN、系统语言。\n目标环境：America/Los_Angeles + 美国出口。版本 2.1"
             textSize = 15f
             setPadding(0, 16, 0, 32)
             setTextColor(Color.DKGRAY)
@@ -172,6 +172,19 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun fetchText(url: String): String? {
+        return try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = 8000
+            conn.readTimeout = 8000
+            conn.setRequestProperty("User-Agent", "ClaudeEnvGuard/2.1")
+            if (conn.responseCode != 200) return null
+            conn.inputStream.bufferedReader().readText()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun runChecks(showDialog: Boolean = true) {
         statusView.text = "检查中…（查出口 IP 需要几秒）"
         thread {
@@ -195,30 +208,45 @@ class MainActivity : Activity() {
 
             lines.add(if (Shizuku.pingBinder()) "✅ Shizuku：运行中，可一键改时区" else "⚠️ Shizuku：未运行，一键改时区不可用")
 
-            var ipInfo = fetchJson("https://ipapi.co/json/")
-            var ip = ipInfo?.optString("ip", "") ?: ""
-            var country = ipInfo?.optString("country_code", "") ?: ""
-            var region = ipInfo?.optString("region", "") ?: ""
-            var city = ipInfo?.optString("city", "") ?: ""
-            var ipZone = ipInfo?.optString("timezone", "") ?: ""
-            if (ip.isEmpty()) {
-                ipInfo = fetchJson("https://ipwho.is/")
-                if (ipInfo != null && ipInfo.optBoolean("success", false)) {
-                    ip = ipInfo.optString("ip", "")
-                    country = ipInfo.optString("country_code", "")
-                    region = ipInfo.optString("region", "")
-                    city = ipInfo.optString("city", "")
-                    ipZone = ipInfo.optJSONObject("timezone")?.optString("id", "") ?: ""
+            // 出口 IP 必须测 Claude 域名走的那条路：请求 claude.ai 的 Cloudflare trace，
+            // 这样分流规则会把请求送进 Claude 分组，测到的才是 Anthropic 看到的出口。
+            // 测 ipapi.co 之类的通用站点只会测到普通海外出口，没有意义。
+            val trace = fetchText("https://claude.ai/cdn-cgi/trace")
+            var ip = ""
+            var country = ""
+            var colo = ""
+            if (trace != null) {
+                for (line in trace.lines()) {
+                    val parts = line.split("=", limit = 2)
+                    if (parts.size == 2) {
+                        when (parts[0]) {
+                            "ip" -> ip = parts[1]
+                            "loc" -> country = parts[1]
+                            "colo" -> colo = parts[1]
+                        }
+                    }
                 }
             }
             if (ip.isEmpty()) {
-                lines.add("❌ 出口 IP：查询失败（网络不通或被拦截）")
-                problems.add("出口 IP 查不到，先确认梯子通不通。")
+                lines.add("❌ Claude 出口 IP：查询失败（claude.ai 不通或被拦截）")
+                problems.add("claude.ai 的出口 IP 查不到，先确认 Claude 分流和梯子通不通。")
             } else {
-                lines.add("🌐 出口 IP：$ip")
-                lines.add("📍 位置：$city, $region, $country（$ipZone）")
+                lines.add("🌐 Claude 出口 IP：$ip")
+                lines.add("📍 出口国家：$country（Cloudflare 节点 $colo）")
+                // 再查这个 IP 的详细地理位置（查的是 IP 本身，与请求走哪条路无关）
+                val geo = fetchJson("https://ipapi.co/$ip/json/")
+                if (geo != null && geo.optString("city", "").isNotEmpty()) {
+                    val city = geo.optString("city", "")
+                    val region = geo.optString("region", "")
+                    val ipZone = geo.optString("timezone", "")
+                    val org = geo.optString("org", "")
+                    lines.add("🏠 IP 归属：$city, $region（$ipZone）$org")
+                    if (ipZone.isNotEmpty() && ipZone != expectedZone) {
+                        lines.add("⚠️ 出口 IP 时区与洛杉矶不一致，注意核对")
+                    }
+                }
                 if (country != "US") {
-                    problems.add("出口 IP 不在美国（当前 $country），不要启动，先切节点。")
+                    problems.add("Claude 出口 IP 不在美国（当前 $country），不要启动，先切节点。")
                 }
             }
 
