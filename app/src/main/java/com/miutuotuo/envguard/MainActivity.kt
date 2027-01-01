@@ -47,7 +47,7 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(30, 30, 30))
         }
         val subtitle = TextView(this).apply {
-            text = "启动 Claude / Claude Duet 前先查：时区、出口 IP、VPN、系统语言。\n目标环境：America/Los_Angeles + 美国出口。版本 2.1"
+            text = "启动 Claude / Claude Duet 前先查：时区、出口 IP、VPN、系统语言。\n目标环境：America/Los_Angeles + 美国出口。版本 2.2"
             textSize = 15f
             setPadding(0, 16, 0, 32)
             setTextColor(Color.DKGRAY)
@@ -71,6 +71,9 @@ class MainActivity : Activity() {
         root.addView(makeButton("启动 Claude Duet") { launchApp("com.anthropic.aibo", "Claude Duet", force = false) })
         root.addView(makeButton("不检查直接启动 Claude") { launchApp("com.anthropic.claude", "Claude", force = true) })
         root.addView(makeButton("检查更新") { checkUpdate(manual = true) })
+        root.addView(makeButton("IP 纯净度检测（ip.net.coffee）") {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://ip.net.coffee/claude/")))
+        })
         root.addView(makeButton("打开 claude.ai") {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai")))
         })
