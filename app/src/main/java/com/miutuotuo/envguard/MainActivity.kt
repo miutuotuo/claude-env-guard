@@ -130,8 +130,15 @@ class MainActivity : Activity() {
             val cmd = "settings put global auto_time_zone $auto; service call alarm 3 s16 $zone; getprop persist.sys.timezone"
             var result = ""
             try {
-                @Suppress("DEPRECATION")
-                val proc = Shizuku.newProcess(arrayOf("sh", "-c", cmd), null, null)
+                // Shizuku 13.x 的 newProcess 已改为 private，反射调用
+                val method = Shizuku::class.java.getDeclaredMethod(
+                    "newProcess",
+                    Array<String>::class.java,
+                    Array<String>::class.java,
+                    String::class.java
+                )
+                method.isAccessible = true
+                val proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
                 result = proc.inputStream.bufferedReader().readText().trim()
                 proc.waitFor()
             } catch (e: Exception) {
